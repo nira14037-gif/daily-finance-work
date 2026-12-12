@@ -674,7 +674,7 @@ function renderJob(x) {
   const delivery = x.deliveryStatus || 'รอจัดส่ง';
   const actions = currentRole === 'admin'
     ? `<button class="btn light" onclick="toggleStatus('${esc(x.id)}')">${x.status === 'เบิกแล้ว' ? 'เปลี่ยนเป็นยังไม่เบิก' : 'ทำเครื่องหมายเบิกแล้ว'}</button><button class="btn light" onclick="editJob('${esc(x.id)}')">แก้ไข</button><button class="btn danger" onclick="deleteJob('${esc(x.id)}')">ลบ</button>`
-    : `<button class="btn light" onclick="setDeliveryStatus('${esc(x.id)}','จัดส่งแล้ว')">✓ จัดส่งแล้ว</button><button class="btn danger" onclick="setDeliveryStatus('${esc(x.id)}','จัดส่งไม่สำเร็จ')">จัดส่งไม่สำเร็จ</button>`;
+    : '';
   return `
   <article class="job">
     <div class="jobtop">
