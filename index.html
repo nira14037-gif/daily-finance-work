@@ -286,7 +286,6 @@ margin-top:12px
       <label for="authPassword">รหัสผ่าน</label>
       <input id="authPassword" type="password" autocomplete="current-password" required minlength="6" placeholder="อย่างน้อย 6 ตัวอักษร">
       <button class="btn" type="submit">เข้าสู่ระบบ</button>
-      <button class="btn light" id="registerBtn" type="button">สร้างบัญชีใหม่</button>
     </form>
     <div id="authMessage" role="status"></div>
     <p class="hint">ต้องเชื่อมต่ออินเทอร์เน็ตเพื่อเข้าสู่ระบบครั้งแรก หลังจากนั้นสามารถเปิดดูและบันทึกงานแบบออฟไลน์ได้เมื่ออุปกรณ์มีข้อมูลเข้าสู่ระบบอยู่แล้ว</p>
@@ -929,14 +928,6 @@ async function initializeFirebase() {
       const email = $('authEmail').value.trim();
       const password = $('authPassword').value;
       try { await auth.signInWithEmailAndPassword(email,password); }
-      catch (err) { showAuthMessage(authErrorText(err)); }
-    });
-    $('registerBtn').addEventListener('click', async () => {
-      showAuthMessage('');
-      const email = $('authEmail').value.trim();
-      const password = $('authPassword').value;
-      if (!email || password.length < 6) { showAuthMessage('กรอกอีเมลและรหัสผ่านอย่างน้อย 6 ตัวอักษร'); return; }
-      try { await auth.createUserWithEmailAndPassword(email,password); }
       catch (err) { showAuthMessage(authErrorText(err)); }
     });
     $('logoutBtn').addEventListener('click', async () => {
