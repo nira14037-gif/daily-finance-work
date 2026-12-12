@@ -1,4 +1,4 @@
-const CACHE_NAME = 'driver-work-v7';
+const CACHE_NAME = 'driver-work-v8';
 const FIREBASE_SDK = [
   'https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js',
   'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js',
