@@ -1,4 +1,4 @@
-const CACHE_NAME = 'driver-work-v3';
+const CACHE_NAME = 'driver-work-v4';
 const APP_SHELL = [
   './',
   './index.html',
