@@ -269,6 +269,9 @@ margin-top:12px
 #authMessage{min-height:20px;color:#d34e60;font-size:12px;margin-top:10px}
 #syncStatus{font-size:11px;opacity:.9;margin-top:5px}
 #accountBar{display:flex;align-items:center;gap:8px}
+.rolePanel{margin-top:12px}
+.rolePanel input{margin-bottom:8px}
+.rolePanel .hint{margin:6px 0}
 #logoutBtn{border:1px solid #ffffff80;background:#ffffff20;color:#fff;border-radius:10px;padding:7px 9px;font-size:11px}
 
 </style>
@@ -383,6 +386,15 @@ margin-top:12px
 <div class="section">
 <h2>จัดการข้อมูล</h2>
 </div>
+<div id="driverAdminPanel" class="panel rolePanel" hidden>
+<h3 style="margin:4px 0 10px">👥 จัดการบัญชีคนขับ</h3>
+<label for="driverName">ชื่อคนขับ</label><input id="driverName" placeholder="ชื่อ-นามสกุล">
+<label for="driverEmail">อีเมลคนขับ</label><input id="driverEmail" type="email" placeholder="driver@example.com" autocomplete="off">
+<label for="driverTempPassword">รหัสผ่านเริ่มต้น</label><input id="driverTempPassword" type="password" minlength="6" placeholder="อย่างน้อย 6 ตัวอักษร" autocomplete="new-password">
+<button class="btn" type="button" onclick="createDriverAccount()">＋ สร้างบัญชีคนขับ</button>
+<p class="hint">ระบบจะสร้างบัญชีและส่งอีเมลตั้งรหัสผ่านใหม่ให้คนขับ</p>
+<div id="driverAdminMessage" class="hint" role="status"></div><div id="driverAccountList" class="hint"></div>
+</div>
 <div class="panel tools">
 <button class="btn light" onclick="exportCSV()">⬇ ส่งออก Excel (CSV)</button>
 <button class="btn light" onclick="backupJSON()">สำรองข้อมูลทั้งหมด (JSON)</button>
@@ -482,6 +494,9 @@ let auth = null;
 let db = null;
 let jobsRef = null;
 let cloudReady = false;
+let currentRole = null;
+let currentUser = null;
+let accountCreator = null;
 let syncQueue = Promise.resolve();
 let unsubscribeJobs = null;
 let pendingDeletes = [];
@@ -496,12 +511,13 @@ function queueCloudSync() {
   const deletions = [...pendingDeletes];
   syncQueue = syncQueue.then(async () => {
     const batch = db.batch();
-    current.forEach(item => {
-      if (!item.id) return;
-      batch.set(jobsRef.doc(String(item.id)), {...item, updatedAt: firebase.firestore.FieldValue.serverTimestamp()});
-    });
-    deletions.forEach(id => batch.delete(jobsRef.doc(String(id))));
-    if (current.length || deletions.length) await batch.commit();
+    if (currentRole === 'admin') {
+      current.forEach(item => { if (item.id) batch.set(jobsRef.doc(String(item.id)), {...item, updatedAt: firebase.firestore.FieldValue.serverTimestamp()}); });
+      deletions.forEach(id => batch.delete(jobsRef.doc(String(id))));
+    } else if (currentRole === 'driver') {
+      current.forEach(item => { if (item.id) batch.update(jobsRef.doc(String(item.id)), {deliveryStatus:item.deliveryStatus || 'รอจัดส่ง', updatedAt:firebase.firestore.FieldValue.serverTimestamp()}); });
+    }
+    if (current.length || (currentRole === 'admin' && deletions.length)) await batch.commit();
   }).catch(error => {
     console.error('Firebase sync:', error);
     setSyncStatus(navigator.onLine ? 'ซิงก์ไม่สำเร็จ: ' + (error.message || 'ตรวจสอบสิทธิ์ Firebase') : 'ออฟไลน์: รอซิงก์เมื่อกลับมาออนไลน์');
@@ -525,7 +541,7 @@ function startCloudSync(user) {
     const migrated = localStorage.getItem(MIGRATED_KEY) === 'yes';
     if (fromServer && !migrated) {
       const cloudIds = new Set(visibleCloud.map(x => String(x.id)));
-      const localOnly = data.filter(x => x.id && !cloudIds.has(String(x.id)) && !deleteSet.has(String(x.id)));
+      const localOnly = currentRole === 'admin' ? data.filter(x => x.id && !cloudIds.has(String(x.id)) && !deleteSet.has(String(x.id))) : [];
       data = [...visibleCloud, ...localOnly];
       localStorage.setItem(MIGRATED_KEY, 'yes');
       persistLocal();
@@ -637,6 +653,10 @@ function esc(s) {
 }
 
 function renderJob(x) {
+  const delivery = x.deliveryStatus || 'รอจัดส่ง';
+  const actions = currentRole === 'admin'
+    ? `<button class="btn light" onclick="toggleStatus('${esc(x.id)}')">${x.status === 'เบิกแล้ว' ? 'เปลี่ยนเป็นยังไม่เบิก' : 'ทำเครื่องหมายเบิกแล้ว'}</button><button class="btn light" onclick="editJob('${esc(x.id)}')">แก้ไข</button><button class="btn danger" onclick="deleteJob('${esc(x.id)}')">ลบ</button>`
+    : `<button class="btn light" onclick="setDeliveryStatus('${esc(x.id)}','จัดส่งแล้ว')">✓ จัดส่งแล้ว</button><button class="btn danger" onclick="setDeliveryStatus('${esc(x.id)}','จัดส่งไม่สำเร็จ')">จัดส่งไม่สำเร็จ</button>`;
   return `
   <article class="job">
     <div class="jobtop">
@@ -655,22 +675,16 @@ function renderJob(x) {
     </div>
 
     <div class="jobmeta">
-      <span class="tag ${x.status === 'เบิกแล้ว' ? 'paid' : 'unpaid'}">
-        ${esc(x.status)}
-      </span>
+      <span class="tag ${x.status === 'เบิกแล้ว' ? 'paid' : 'unpaid'}">เบิกเงิน: ${esc(x.status || 'ยังไม่เบิก')}</span>
+      <span class="tag">จัดส่ง: ${esc(delivery)}</span>
     </div>
-
-    <div class="jobactions">
-      <button class="btn light" onclick="toggleStatus('${esc(x.id)}')">
-        ${x.status === 'เบิกแล้ว' ? 'เปลี่ยนเป็นยังไม่เบิก' : 'ทำเครื่องหมายเบิกแล้ว'}
-      </button>
-      <button class="btn light" onclick="editJob('${esc(x.id)}')">แก้ไข</button>
-      <button class="btn danger" onclick="deleteJob('${esc(x.id)}')">ลบ</button>
-    </div>
+    <div class="jobactions">${actions}</div>
   </article>`;
 }
 
 function render() {
+  document.querySelectorAll('button[onclick="openForm()"]').forEach(b => { b.hidden = currentRole !== 'admin'; });
+  const adminPanel = $('driverAdminPanel'); if (adminPanel) adminPanel.hidden = currentRole !== 'admin';
   const m = monthData();
   const s = summary(m);
 
@@ -738,6 +752,7 @@ function showPage(id, btn) {
 }
 
 function openForm(x) {
+  if (currentRole !== 'admin') return;
   $('jobForm').reset();
 
   $('jobId').value = x?.id || '';
@@ -761,12 +776,14 @@ function closeForm() {
 }
 
 function editJob(id) {
+  if (currentRole !== 'admin') return;
   const x = data.find(x => x.id === id);
   if (x) openForm(x);
 }
 
 $('jobForm').addEventListener('submit', e => {
   e.preventDefault();
+  if (currentRole !== 'admin') return;
 
   const id = $('jobId').value;
 
@@ -794,6 +811,7 @@ $('jobForm').addEventListener('submit', e => {
 });
 
 function toggleStatus(id) {
+  if (currentRole !== 'admin') return;
   data = data.map(x =>
     x.id === id
       ? {
@@ -810,6 +828,7 @@ function toggleStatus(id) {
 }
 
 function deleteJob(id) {
+  if (currentRole !== 'admin') return;
   if (confirm('ต้องการลบรายการนี้ใช่หรือไม่?')) {
     data = data.filter(x => x.id !== id);
     if (!pendingDeletes.includes(String(id))) pendingDeletes.push(String(id));
@@ -915,6 +934,43 @@ function download(content, name, type) {
 }
 
 
+function setDeliveryStatus(id, status) {
+  if (currentRole !== 'driver' || !['จัดส่งแล้ว','จัดส่งไม่สำเร็จ'].includes(status)) return;
+  data = data.map(x => x.id === id ? {...x, deliveryStatus:status} : x);
+  save(); render();
+}
+function setRoleUI(role, user) {
+  currentRole = role; currentUser = user;
+  $('accountBar').querySelector('div').textContent = role === 'admin' ? '👑' : '🚚';
+  render(); if (role === 'admin') loadDriverAccounts();
+}
+async function loadDriverAccounts() {
+  if (!db || currentRole !== 'admin') return;
+  try {
+    const snap = await db.collection('workspaces').doc('main-team').collection('members').get();
+    const drivers = snap.docs.map(d => d.data()).filter(x => x.role === 'driver');
+    $('driverAccountList').textContent = drivers.length ? 'บัญชีคนขับ: ' + drivers.map(x => x.displayName || x.email).join(' · ') : 'ยังไม่มีบัญชีคนขับ';
+  } catch (err) { $('driverAccountList').textContent = 'โหลดบัญชีไม่สำเร็จ: ' + err.message; }
+}
+async function createDriverAccount() {
+  if (currentRole !== 'admin' || !currentUser) return;
+  const name = $('driverName').value.trim(), email = $('driverEmail').value.trim().toLowerCase(), password = $('driverTempPassword').value, msg = $('driverAdminMessage');
+  msg.textContent = '';
+  if (!email || password.length < 6) { msg.textContent = 'กรุณากรอกอีเมลและรหัสผ่านเริ่มต้นอย่างน้อย 6 ตัวอักษร'; return; }
+  let secondaryAuth;
+  try {
+    if (!accountCreator) accountCreator = firebase.apps.find(a => a.name === 'driverAccountCreator') || firebase.initializeApp(firebaseConfig, 'driverAccountCreator');
+    secondaryAuth = accountCreator.auth();
+    const credential = await secondaryAuth.createUserWithEmailAndPassword(email, password);
+    const uid = credential.user.uid;
+    await db.collection('workspaces').doc('main-team').collection('members').doc(uid).set({uid,email,displayName:name,role:'driver',createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+    await secondaryAuth.sendPasswordResetEmail(email);
+    await secondaryAuth.signOut();
+    $('driverName').value = ''; $('driverEmail').value = ''; $('driverTempPassword').value = '';
+    msg.textContent = 'สร้างบัญชีแล้ว ส่งลิงก์ตั้งรหัสผ่านไปที่ ' + email;
+    loadDriverAccounts();
+  } catch (err) { msg.textContent = 'สร้างบัญชีไม่สำเร็จ: ' + (err.code === 'auth/email-already-in-use' ? 'อีเมลนี้มีบัญชีแล้ว' : err.message); }
+}
 async function initializeFirebase() {
   try {
     if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
@@ -937,18 +993,26 @@ async function initializeFirebase() {
         await auth.signOut();
       }
     });
-    auth.onAuthStateChanged(user => {
+    auth.onAuthStateChanged(async user => {
       if (user) {
-        $('logoutBtn').hidden = false;
-        showAuthGate(false);
-        startCloudSync(user);
+        const isAdmin = (user.email || '').toLowerCase() === 'nira14037@gmail.com';
+        let role = isAdmin ? 'admin' : null;
+        try {
+          if (!isAdmin) {
+            const member = await db.collection('workspaces').doc('main-team').collection('members').doc(user.uid).get();
+            if (member.exists && member.data().role === 'driver') role = 'driver';
+          }
+        } catch (err) { showAuthMessage('ตรวจสอบสิทธิ์บัญชีไม่สำเร็จ: ' + err.message); }
+        if (!role) { showAuthMessage('บัญชีนี้ยังไม่ได้รับสิทธิ์ใช้งาน กรุณาติดต่อผู้ดูแล'); await auth.signOut(); return; }
+        $('logoutBtn').hidden = false; showAuthGate(false); setRoleUI(role,user); startCloudSync(user);
       } else {
         cloudReady = false;
+        currentRole = null; currentUser = null;
         jobsRef = null;
         if (unsubscribeJobs) { unsubscribeJobs(); unsubscribeJobs = null; }
         $('logoutBtn').hidden = true;
         showAuthGate(true);
-        setSyncStatus('กรุณาเข้าสู่ระบบเพื่อซิงก์ข้อมูล');
+        setSyncStatus('กรุณาเข้าสู่ระบบเพื่อซิงก์ข้อมูล'); render();
       }
     });
   } catch (err) {
