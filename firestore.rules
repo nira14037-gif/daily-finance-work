@@ -20,10 +20,7 @@ service cloud.firestore {
     match /workspaces/main-team/jobs/{jobId} {
       allow read: if isAdmin() || isDriver();
       allow create, delete: if isAdmin();
-      allow update: if isAdmin()
-        || (isDriver()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveryStatus', 'updatedAt'])
-          && request.resource.data.deliveryStatus in ['รอจัดส่ง', 'จัดส่งแล้ว', 'จัดส่งไม่สำเร็จ']);
+      allow update: if isAdmin();
     }
 
     match /workspaces/main-team/members/{memberId} {
