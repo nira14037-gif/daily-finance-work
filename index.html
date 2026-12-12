@@ -387,13 +387,11 @@ margin-top:12px
 <h2>จัดการข้อมูล</h2>
 </div>
 <div id="driverAdminPanel" class="panel rolePanel" hidden>
-<h3 style="margin:4px 0 10px">👥 จัดการบัญชีคนขับ</h3>
-<label for="driverName">ชื่อคนขับ</label><input id="driverName" placeholder="ชื่อ-นามสกุล">
-<label for="driverEmail">อีเมลคนขับ</label><input id="driverEmail" type="email" placeholder="driver@example.com" autocomplete="off">
-<label for="driverTempPassword">รหัสผ่านเริ่มต้น</label><input id="driverTempPassword" type="password" minlength="6" placeholder="อย่างน้อย 6 ตัวอักษร" autocomplete="new-password">
-<button class="btn" type="button" onclick="createDriverAccount()">＋ สร้างบัญชีคนขับ</button>
-<p class="hint">ระบบจะสร้างบัญชีและส่งอีเมลตั้งรหัสผ่านใหม่ให้คนขับ</p>
-<div id="driverAdminMessage" class="hint" role="status"></div><div id="driverAccountList" class="hint"></div>
+<h3 style="margin:4px 0 10px">👥 จัดการสิทธิ์พนักงานขับรถ</h3>
+<p class="hint">ให้พนักงานสมัครบัญชีใน Firebase Authentication และเข้าสู่ระบบในแอป 1 ครั้งก่อน จากนั้นคำขอจะปรากฏที่นี่</p>
+<div id="driverAdminMessage" class="hint" role="status"></div>
+<div id="driverRequestList" class="hint">กำลังตรวจสอบคำขอ…</div>
+<div id="driverAccountList" class="hint"></div>
 </div>
 <div class="panel tools">
 <button class="btn light" onclick="exportCSV()">⬇ ส่งออก Excel (CSV)</button>
@@ -965,30 +963,51 @@ function setRoleUI(role, user) {
 }
 async function loadDriverAccounts() {
   if (!db || currentRole !== 'admin') return;
+  const base = db.collection('workspaces').doc('main-team');
   try {
-    const snap = await db.collection('workspaces').doc('main-team').collection('members').get();
-    const drivers = snap.docs.map(d => d.data()).filter(x => x.role === 'driver');
-    $('driverAccountList').textContent = drivers.length ? 'บัญชีคนขับ: ' + drivers.map(x => x.displayName || x.email).join(' · ') : 'ยังไม่มีบัญชีคนขับ';
-  } catch (err) { $('driverAccountList').textContent = 'โหลดบัญชีไม่สำเร็จ: ' + err.message; }
+    const [membersSnap, requestsSnap] = await Promise.all([
+      base.collection('members').get(),
+      base.collection('accessRequests').get()
+    ]);
+    const drivers = membersSnap.docs.map(d => d.data()).filter(x => x.role === 'driver');
+    $('driverAccountList').textContent = drivers.length
+      ? 'พนักงานที่ได้รับสิทธิ์แล้ว: ' + drivers.map(x => x.displayName || x.email).join(' · ')
+      : 'ยังไม่มีพนักงานที่ได้รับสิทธิ์';
+    const requests = requestsSnap.docs.map(d => ({id:d.id,...d.data()})).filter(x => x.status === 'pending');
+    $('driverRequestList').innerHTML = requests.length
+      ? '<b>คำขอรออนุมัติ</b>' + requests.map(x => '<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)"><span>' + esc(x.email || x.id) + '</span><button class="btn" type="button" onclick="approveDriverRequest(\'' + esc(x.id) + '\')">อนุมัติเป็นพนักงาน</button></div>').join('')
+      : 'ไม่มีคำขอเพิ่มสิทธิ์ในขณะนี้';
+  } catch (err) {
+    $('driverRequestList').textContent = 'โหลดคำขอไม่สำเร็จ: ' + err.message;
+    $('driverAccountList').textContent = '';
+  }
 }
-async function createDriverAccount() {
-  if (currentRole !== 'admin' || !currentUser) return;
-  const name = $('driverName').value.trim(), email = $('driverEmail').value.trim().toLowerCase(), password = $('driverTempPassword').value, msg = $('driverAdminMessage');
+async function approveDriverRequest(uid) {
+  if (currentRole !== 'admin' || !uid) return;
+  const msg = $('driverAdminMessage');
   msg.textContent = '';
-  if (!email || password.length < 6) { msg.textContent = 'กรุณากรอกอีเมลและรหัสผ่านเริ่มต้นอย่างน้อย 6 ตัวอักษร'; return; }
-  let secondaryAuth;
   try {
-    if (!accountCreator) accountCreator = firebase.apps.find(a => a.name === 'driverAccountCreator') || firebase.initializeApp(firebaseConfig, 'driverAccountCreator');
-    secondaryAuth = accountCreator.auth();
-    const credential = await secondaryAuth.createUserWithEmailAndPassword(email, password);
-    const uid = credential.user.uid;
-    await db.collection('workspaces').doc('main-team').collection('members').doc(uid).set({uid,email,displayName:name,role:'driver',createdAt:firebase.firestore.FieldValue.serverTimestamp()});
-    await secondaryAuth.sendPasswordResetEmail(email);
-    await secondaryAuth.signOut();
-    $('driverName').value = ''; $('driverEmail').value = ''; $('driverTempPassword').value = '';
-    msg.textContent = 'สร้างบัญชีแล้ว ส่งลิงก์ตั้งรหัสผ่านไปที่ ' + email;
-    loadDriverAccounts();
-  } catch (err) { msg.textContent = 'สร้างบัญชีไม่สำเร็จ: ' + (err.code === 'auth/email-already-in-use' ? 'อีเมลนี้มีบัญชีแล้ว' : err.message); }
+    const base = db.collection('workspaces').doc('main-team');
+    const requestRef = base.collection('accessRequests').doc(uid);
+    const requestSnap = await requestRef.get();
+    if (!requestSnap.exists || requestSnap.data().status !== 'pending') {
+      msg.textContent = 'ไม่พบคำขอที่รออนุมัติ กรุณารีเฟรชรายการ';
+      return;
+    }
+    const request = requestSnap.data();
+    await base.collection('members').doc(uid).set({
+      uid,
+      email: request.email,
+      displayName: request.displayName || request.email,
+      role: 'driver',
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    await requestRef.delete();
+    msg.textContent = 'อนุมัติสิทธิ์พนักงานแล้ว: ' + request.email;
+    await loadDriverAccounts();
+  } catch (err) {
+    msg.textContent = 'อนุมัติไม่สำเร็จ: ' + err.message;
+  }
 }
 async function initializeFirebase() {
   try {
@@ -1022,7 +1041,22 @@ async function initializeFirebase() {
             if (member.exists && member.data().role === 'driver') role = 'driver';
           }
         } catch (err) { showAuthMessage('ตรวจสอบสิทธิ์บัญชีไม่สำเร็จ: ' + err.message); }
-        if (!role) { showAuthMessage('บัญชีนี้ยังไม่ได้รับสิทธิ์ใช้งาน กรุณาติดต่อผู้ดูแล'); await auth.signOut(); return; }
+        if (!role) {
+          try {
+            const requestRef = db.collection('workspaces').doc('main-team').collection('accessRequests').doc(user.uid);
+            await requestRef.set({
+              uid: user.uid,
+              email: (user.email || '').toLowerCase(),
+              status: 'pending',
+              requestedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }, {merge:true});
+            showAuthMessage('ส่งคำขอสิทธิ์พนักงานแล้ว กรุณาแจ้งแอดมินให้อนุมัติในหน้าแอป');
+          } catch (requestError) {
+            showAuthMessage('ส่งคำขอไม่สำเร็จ: ' + requestError.message);
+          }
+          await auth.signOut();
+          return;
+        }
         $('logoutBtn').hidden = false; showAuthGate(false); setRoleUI(role,user); startCloudSync(user);
       } else {
         cloudReady = false;
