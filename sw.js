@@ -1,4 +1,9 @@
-const CACHE_NAME = 'driver-work-v4';
+const CACHE_NAME = 'driver-work-v5';
+const FIREBASE_SDK = [
+  'https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js',
+  'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js',
+  'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js'
+];
 const APP_SHELL = [
   './',
   './index.html',
@@ -11,6 +16,11 @@ self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then(cache => cache.addAll(APP_SHELL))
+      .then(() => caches.open(CACHE_NAME))
+      .then(cache => Promise.allSettled(FIREBASE_SDK.map(async url => {
+        const response = await fetch(new Request(url, {mode:'no-cors'}));
+        await cache.put(url, response);
+      })))
       .then(() => self.skipWaiting())
   );
 });
@@ -31,6 +41,16 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+  if (FIREBASE_SDK.includes(request.url)) {
+    event.respondWith(caches.open(CACHE_NAME).then(async cache => {
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      await cache.put(request, response.clone());
+      return response;
+    }));
+    return;
+  }
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {

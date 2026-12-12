@@ -259,18 +259,48 @@ margin-top:12px
 .modal{align-items:center}
 .sheet{border-radius:24px}
 }
+
+#authGate{position:fixed;inset:0;z-index:50;background:#f4f5fb;display:flex;align-items:center;justify-content:center;padding:20px}
+#authGate[hidden]{display:none}
+.authCard{width:100%;max-width:420px;background:#fff;border-radius:24px;padding:24px;box-shadow:0 12px 40px #24265b18}
+.authCard h1{font-size:22px;margin:0 0 8px;color:#625cf0}
+.authCard p{font-size:13px;color:#737991;line-height:1.6}
+.authCard .btn{width:100%;margin-top:10px}
+#authMessage{min-height:20px;color:#d34e60;font-size:12px;margin-top:10px}
+#syncStatus{font-size:11px;opacity:.9;margin-top:5px}
+#accountBar{display:flex;align-items:center;gap:8px}
+#logoutBtn{border:1px solid #ffffff80;background:#ffffff20;color:#fff;border-radius:10px;padding:7px 9px;font-size:11px}
+
 </style>
 </head>
 
 <body>
+
+<div id="authGate">
+  <div class="authCard">
+    <h1>🚚 บันทึกงานขับรถ</h1>
+    <p>เข้าสู่ระบบเพื่อซิงก์รายการงานระหว่างอุปกรณ์ ข้อมูลที่บันทึกไว้ในเครื่องนี้จะยังคงอยู่</p>
+    <form id="authForm">
+      <label for="authEmail">อีเมล</label>
+      <input id="authEmail" type="email" autocomplete="username" required placeholder="กรอกอีเมล">
+      <label for="authPassword">รหัสผ่าน</label>
+      <input id="authPassword" type="password" autocomplete="current-password" required minlength="6" placeholder="อย่างน้อย 6 ตัวอักษร">
+      <button class="btn" type="submit">เข้าสู่ระบบ</button>
+    </form>
+    <div id="authMessage" role="status"></div>
+    <p class="hint">ต้องเชื่อมต่ออินเทอร์เน็ตเพื่อเข้าสู่ระบบครั้งแรก หลังจากนั้นสามารถเปิดดูและบันทึกงานแบบออฟไลน์ได้เมื่ออุปกรณ์มีข้อมูลเข้าสู่ระบบอยู่แล้ว</p>
+  </div>
+</div>
+
 
 <header>
 <div class="top">
 <div>
 <div class="brand">🚚 บันทึกงานขับรถ</div>
 <div class="sub">สมุดบันทึกการทำงานและรายได้</div>
+<div id="syncStatus">กำลังตรวจสอบการเชื่อมต่อ…</div>
 </div>
-<div style="font-size:28px">📒</div>
+<div id="accountBar"><button id="logoutBtn" type="button" hidden>ออกจากระบบ</button><div style="font-size:28px">📒</div></div>
 </div>
 <div class="month">
 <strong id="monthTitle">ภาพรวมประจำเดือน</strong>
@@ -359,8 +389,7 @@ margin-top:12px
 <button class="btn light" onclick="document.getElementById('restoreFile').click()">นำเข้าข้อมูลสำรอง</button>
 <input type="file" id="restoreFile" accept=".json,application/json" hidden onchange="restoreJSON(event)">
 <p class="hint">
-ข้อมูลบันทึกอยู่ในเครื่องนี้ ไม่ส่งขึ้นอินเทอร์เน็ต
-ควรสำรองไฟล์ JSON เป็นระยะ และเมื่อเปลี่ยนเครื่องให้นำไฟล์สำรองเข้ามาในเครื่องใหม่
+ข้อมูลจะบันทึกไว้ในเครื่องและซิงก์ผ่าน Firebase เมื่อออนไลน์ หากออฟไลน์ ระบบจะส่งรายการที่ค้างไว้เมื่อกลับมาเชื่อมต่ออินเทอร์เน็ต ควรสำรองไฟล์ JSON เป็นระยะ
 </p>
 </div>
 </section>
@@ -432,9 +461,96 @@ margin-top:12px
 </div>
 </div>
 
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script>
 const SEED = [];
 const KEY = 'driverWorkRecords_v1';
+const DELETE_KEY = KEY + '_pendingDeletes';
+const MIGRATED_KEY = KEY + '_firebaseMigrated';
+const firebaseConfig = {
+  apiKey: 'AIzaSyBcRFJBQ0F6sAZsYSjnkFCP7qntblsxykc',
+  authDomain: 'river-work-shared.firebaseapp.com',
+  projectId: 'river-work-shared',
+  storageBucket: 'river-work-shared.firebasestorage.app',
+  messagingSenderId: '251784452909',
+  appId: '1:251784452909:web:c44e653ef2f393e567d1a4',
+  measurementId: 'G-DSP83SQBJM'
+};
+let auth = null;
+let db = null;
+let jobsRef = null;
+let cloudReady = false;
+let syncQueue = Promise.resolve();
+let unsubscribeJobs = null;
+let pendingDeletes = [];
+try { pendingDeletes = JSON.parse(localStorage.getItem(DELETE_KEY) || '[]'); } catch (_) { pendingDeletes = []; }
+function setSyncStatus(message) { const el = document.getElementById('syncStatus'); if (el) el.textContent = message; }
+function showAuthMessage(message) { const el = document.getElementById('authMessage'); if (el) el.textContent = message || ''; }
+function showAuthGate(show) { document.getElementById('authGate').hidden = !show; }
+function persistLocal() { localStorage.setItem(KEY, JSON.stringify(data)); localStorage.setItem(DELETE_KEY, JSON.stringify(pendingDeletes)); }
+function queueCloudSync() {
+  if (!cloudReady || !jobsRef) return;
+  const current = data.map(x => ({...x}));
+  const deletions = [...pendingDeletes];
+  syncQueue = syncQueue.then(async () => {
+    const batch = db.batch();
+    current.forEach(item => {
+      if (!item.id) return;
+      batch.set(jobsRef.doc(String(item.id)), {...item, updatedAt: firebase.firestore.FieldValue.serverTimestamp()});
+    });
+    deletions.forEach(id => batch.delete(jobsRef.doc(String(id))));
+    if (current.length || deletions.length) await batch.commit();
+  }).catch(error => {
+    console.error('Firebase sync:', error);
+    setSyncStatus(navigator.onLine ? 'ซิงก์ไม่สำเร็จ: ' + (error.message || 'ตรวจสอบสิทธิ์ Firebase') : 'ออฟไลน์: รอซิงก์เมื่อกลับมาออนไลน์');
+  });
+}
+function startCloudSync(user) {
+  if (unsubscribeJobs) unsubscribeJobs();
+  jobsRef = db.collection('workspaces').doc('main-team').collection('jobs');
+  cloudReady = false;
+  setSyncStatus('กำลังเชื่อมข้อมูล… ' + user.email);
+  unsubscribeJobs = jobsRef.onSnapshot({includeMetadataChanges:true}, async snapshot => {
+    const fromServer = !snapshot.metadata.fromCache;
+    const cloudItems = snapshot.docs.map(doc => ({...doc.data(), id:doc.id}));
+    const deleteSet = new Set(pendingDeletes.map(String));
+    if (fromServer) {
+      const remaining = new Set(cloudItems.map(x => String(x.id)));
+      pendingDeletes = pendingDeletes.filter(id => remaining.has(String(id)));
+      persistLocal();
+    }
+    const visibleCloud = cloudItems.filter(x => !deleteSet.has(String(x.id)));
+    const migrated = localStorage.getItem(MIGRATED_KEY) === 'yes';
+    if (fromServer && !migrated) {
+      const cloudIds = new Set(visibleCloud.map(x => String(x.id)));
+      const localOnly = data.filter(x => x.id && !cloudIds.has(String(x.id)) && !deleteSet.has(String(x.id)));
+      data = [...visibleCloud, ...localOnly];
+      localStorage.setItem(MIGRATED_KEY, 'yes');
+      persistLocal();
+      cloudReady = true;
+      render();
+      queueCloudSync();
+    } else if (migrated || fromServer) {
+      data = visibleCloud;
+      persistLocal();
+      cloudReady = true;
+      render();
+      if (fromServer && pendingDeletes.length) queueCloudSync();
+    } else {
+      const cloudIds = new Set(visibleCloud.map(x => String(x.id)));
+      data = [...visibleCloud, ...data.filter(x => x.id && !cloudIds.has(String(x.id)))];
+      persistLocal();
+      render();
+    }
+    setSyncStatus(navigator.onLine ? 'ซิงก์ข้อมูลแล้ว · ' + user.email : 'ออฟไลน์ · ข้อมูลจะซิงก์เมื่อออนไลน์');
+  }, error => {
+    console.error('Firestore listener:', error);
+    setSyncStatus('เชื่อมข้อมูลไม่ได้: ' + (error.message || 'ตรวจสอบ Firestore Rules'));
+  });
+}
+
 
 let data = [];
 
@@ -478,7 +594,8 @@ const currentMonth = () =>
   $('monthPick').value || todayLocal().slice(0, 7);
 
 function save() {
-  localStorage.setItem(KEY, JSON.stringify(data));
+  persistLocal();
+  queueCloudSync();
 }
 
 function monthData() {
@@ -695,6 +812,7 @@ function toggleStatus(id) {
 function deleteJob(id) {
   if (confirm('ต้องการลบรายการนี้ใช่หรือไม่?')) {
     data = data.filter(x => x.id !== id);
+    if (!pendingDeletes.includes(String(id))) pendingDeletes.push(String(id));
     save();
     render();
   }
@@ -767,6 +885,8 @@ function restoreJSON(e) {
         return;
       }
 
+      const newIds = new Set(a.map(x => String(x.id)));
+      data.forEach(x => { if (x.id && !newIds.has(String(x.id)) && !pendingDeletes.includes(String(x.id))) pendingDeletes.push(String(x.id)); });
       data = a;
       save();
       render();
@@ -794,12 +914,71 @@ function download(content, name, type) {
   setTimeout(() => URL.revokeObjectURL(u), 1000);
 }
 
+
+async function initializeFirebase() {
+  try {
+    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+    auth = firebase.auth();
+    db = firebase.firestore();
+    try { await db.enablePersistence({synchronizeTabs:true}); }
+    catch (err) { console.warn('Firestore persistence:', err.code || err.message); }
+    document.getElementById('authForm').addEventListener('submit', async event => {
+      event.preventDefault();
+      showAuthMessage('');
+      const email = $('authEmail').value.trim();
+      const password = $('authPassword').value;
+      try { await auth.signInWithEmailAndPassword(email,password); }
+      catch (err) { showAuthMessage(authErrorText(err)); }
+    });
+    $('logoutBtn').addEventListener('click', async () => {
+      if (confirm('ต้องการออกจากระบบใช่หรือไม่?')) {
+        cloudReady = false;
+        if (unsubscribeJobs) unsubscribeJobs();
+        await auth.signOut();
+      }
+    });
+    auth.onAuthStateChanged(user => {
+      if (user) {
+        $('logoutBtn').hidden = false;
+        showAuthGate(false);
+        startCloudSync(user);
+      } else {
+        cloudReady = false;
+        jobsRef = null;
+        if (unsubscribeJobs) { unsubscribeJobs(); unsubscribeJobs = null; }
+        $('logoutBtn').hidden = true;
+        showAuthGate(true);
+        setSyncStatus('กรุณาเข้าสู่ระบบเพื่อซิงก์ข้อมูล');
+      }
+    });
+  } catch (err) {
+    console.error('Firebase init:',err);
+    showAuthGate(true);
+    showAuthMessage('เริ่มต้น Firebase ไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต');
+  }
+}
+function authErrorText(err) {
+  const messages = {
+    'auth/invalid-email':'รูปแบบอีเมลไม่ถูกต้อง',
+    'auth/user-not-found':'ไม่พบบัญชีนี้',
+    'auth/wrong-password':'รหัสผ่านไม่ถูกต้อง',
+    'auth/invalid-credential':'อีเมลหรือรหัสผ่านไม่ถูกต้อง',
+    'auth/email-already-in-use':'อีเมลนี้มีบัญชีแล้ว',
+    'auth/weak-password':'รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร',
+    'auth/network-request-failed':'เชื่อมต่ออินเทอร์เน็ตไม่ได้'
+  };
+  return messages[err.code] || ('เข้าสู่ระบบไม่สำเร็จ: ' + (err.message || err.code));
+}
+window.addEventListener('online', () => { if (auth && auth.currentUser) { setSyncStatus('กลับมาออนไลน์ · กำลังซิงก์…'); queueCloudSync(); } });
+window.addEventListener('offline', () => setSyncStatus('ออฟไลน์ · บันทึกในเครื่องและรอซิงก์'));
+
 $('monthPick').value = todayLocal().slice(0, 7);
 $('monthPick').addEventListener('change', render);
 $('search').addEventListener('input', render);
 $('statusFilter').addEventListener('change', render);
 
 render();
+initializeFirebase();
 
 if ('serviceWorker' in navigator &&
     location.protocol.startsWith('http')) {
