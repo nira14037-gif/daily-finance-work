@@ -480,6 +480,7 @@ margin-top:12px
 const SEED = [];
 const KEY = 'driverWorkRecords_v1';
 const DELETE_KEY = KEY + '_pendingDeletes';
+const DELIVERY_KEY = KEY + '_pendingDeliveryUpdates';
 const MIGRATED_KEY = KEY + '_firebaseMigrated';
 const firebaseConfig = {
   apiKey: 'AIzaSyBcRFJBQ0F6sAZsYSjnkFCP7qntblsxykc',
@@ -500,24 +501,41 @@ let accountCreator = null;
 let syncQueue = Promise.resolve();
 let unsubscribeJobs = null;
 let pendingDeletes = [];
+let pendingDeliveryUpdates = [];
 try { pendingDeletes = JSON.parse(localStorage.getItem(DELETE_KEY) || '[]'); } catch (_) { pendingDeletes = []; }
+try { pendingDeliveryUpdates = JSON.parse(localStorage.getItem(DELIVERY_KEY) || '[]'); } catch (_) { pendingDeliveryUpdates = []; }
 function setSyncStatus(message) { const el = document.getElementById('syncStatus'); if (el) el.textContent = message; }
 function showAuthMessage(message) { const el = document.getElementById('authMessage'); if (el) el.textContent = message || ''; }
 function showAuthGate(show) { document.getElementById('authGate').hidden = !show; }
-function persistLocal() { localStorage.setItem(KEY, JSON.stringify(data)); localStorage.setItem(DELETE_KEY, JSON.stringify(pendingDeletes)); }
+function persistLocal() {
+  localStorage.setItem(KEY, JSON.stringify(data));
+  localStorage.setItem(DELETE_KEY, JSON.stringify(pendingDeletes));
+  localStorage.setItem(DELIVERY_KEY, JSON.stringify(pendingDeliveryUpdates));
+}
 function queueCloudSync() {
   if (!cloudReady || !jobsRef) return;
   const current = data.map(x => ({...x}));
   const deletions = [...pendingDeletes];
+  const deliveryIds = [...pendingDeliveryUpdates];
   syncQueue = syncQueue.then(async () => {
     const batch = db.batch();
     if (currentRole === 'admin') {
       current.forEach(item => { if (item.id) batch.set(jobsRef.doc(String(item.id)), {...item, updatedAt: firebase.firestore.FieldValue.serverTimestamp()}); });
       deletions.forEach(id => batch.delete(jobsRef.doc(String(id))));
     } else if (currentRole === 'driver') {
-      current.forEach(item => { if (item.id) batch.update(jobsRef.doc(String(item.id)), {deliveryStatus:item.deliveryStatus || 'รอจัดส่ง', updatedAt:firebase.firestore.FieldValue.serverTimestamp()}); });
+      deliveryIds.forEach(id => {
+        const item = current.find(x => String(x.id) === String(id));
+        if (item) batch.update(jobsRef.doc(String(id)), {deliveryStatus:item.deliveryStatus || 'รอจัดส่ง', updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+      });
     }
-    if (current.length || (currentRole === 'admin' && deletions.length)) await batch.commit();
+    const hasWrites = currentRole === 'admin' ? (current.length || deletions.length) : (currentRole === 'driver' && deliveryIds.length);
+    if (hasWrites) {
+      await batch.commit();
+      if (currentRole === 'driver') {
+        pendingDeliveryUpdates = pendingDeliveryUpdates.filter(id => !deliveryIds.includes(String(id)));
+        persistLocal();
+      }
+    }
   }).catch(error => {
     console.error('Firebase sync:', error);
     setSyncStatus(navigator.onLine ? 'ซิงก์ไม่สำเร็จ: ' + (error.message || 'ตรวจสอบสิทธิ์ Firebase') : 'ออฟไลน์: รอซิงก์เมื่อกลับมาออนไลน์');
@@ -937,6 +955,7 @@ function download(content, name, type) {
 function setDeliveryStatus(id, status) {
   if (currentRole !== 'driver' || !['จัดส่งแล้ว','จัดส่งไม่สำเร็จ'].includes(status)) return;
   data = data.map(x => x.id === id ? {...x, deliveryStatus:status} : x);
+  if (!pendingDeliveryUpdates.includes(String(id))) pendingDeliveryUpdates.push(String(id));
   save(); render();
 }
 function setRoleUI(role, user) {
