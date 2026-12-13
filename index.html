@@ -333,11 +333,11 @@ margin-top:12px
 </div>
 <div class="stat wide">
 <div>
-<small>รายได้ปกติ</small>
+<small>ค่าเที่ยว</small>
 <b id="normal">฿0</b>
 </div>
 <div style="text-align:right">
-<small>รายได้พิเศษ</small>
+<small>เงินเดือน</small>
 <b id="extra">฿0</b>
 </div>
 </div>
@@ -377,8 +377,8 @@ margin-top:12px
 <div class="panel">
 <div class="reportline"><span>จำนวนวันทำงาน</span><b id="rDays">0 วัน</b></div>
 <div class="reportline"><span>รายรับทั้งหมด</span><b id="rTotal">฿0</b></div>
-<div class="reportline"><span>รายได้ปกติ</span><b id="rNormal">฿0</b></div>
-<div class="reportline"><span>รายได้พิเศษ</span><b id="rExtra">฿0</b></div>
+<div class="reportline"><span>ค่าเที่ยว</span><b id="rNormal">฿0</b></div>
+<div class="reportline"><span>เงินเดือน</span><b id="rExtra">฿0</b></div>
 <div class="reportline"><span>เบิกแล้ว</span><b id="rPaid">฿0</b></div>
 <div class="reportline"><span>ยอดคงเหลือ</span><b id="rBalance" style="color:var(--green)">฿0</b></div>
 </div>
@@ -446,8 +446,8 @@ margin-top:12px
 <div>
 <label>ประเภทรายได้</label>
 <select id="incomeType">
-<option>รายได้ปกติ</option>
-<option>รายได้พิเศษ</option>
+<option value="รายได้ปกติ">ค่าเที่ยว</option>
+<option value="รายได้พิเศษ">เงินเดือน</option>
 </select>
 </div>
 <div>
@@ -678,7 +678,7 @@ function renderJob(x) {
     <div class="jobtop">
       <div class="jobdate">
         ${fmtDate(x.date)}
-        <span class="muted">· ${esc(x.incomeType)}</span>
+        <span class="muted">· ${esc(x.incomeType === 'รายได้ปกติ' ? 'ค่าเที่ยว' : x.incomeType === 'รายได้พิเศษ' ? 'เงินเดือน' : x.incomeType)}</span>
       </div>
       <div class="money">${money(x.amount)}</div>
     </div>
