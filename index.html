@@ -363,6 +363,7 @@ margin-top:12px
 <option>ยังไม่เบิก</option>
 <option>เบิกแล้ว</option>
 </select>
+<select id="employeeFilter" hidden><option value="">พนักงานทุกคน</option></select>
 </div>
 <div class="muted" id="count"></div>
 </div>
@@ -392,6 +393,13 @@ margin-top:12px
 <div id="driverAdminMessage" class="hint" role="status"></div>
 <div id="driverRequestList" class="hint">กำลังตรวจสอบคำขอ…</div>
 <div id="driverAccountList" class="hint"></div>
+<div class="hint">
+  <b>กำหนดงานเก่าให้พนักงาน</b>
+  <label for="legacyAssignSelect">เลือกพนักงาน</label>
+  <select id="legacyAssignSelect"><option value="">กำลังโหลดรายชื่อ…</option></select>
+  <button class="btn light" type="button" onclick="assignUnassignedJobs()">กำหนดงานเก่าที่ยังไม่มีเจ้าของให้พนักงานนี้</button>
+  <p class="hint">กำหนดเฉพาะรายการที่ยังไม่มีผู้รับผิดชอบ และไม่เปลี่ยนงานที่มอบหมายไว้แล้ว</p>
+</div>
 </div>
 <div class="panel tools">
 <button class="btn light" onclick="exportCSV()">⬇ ส่งออก Excel (CSV)</button>
@@ -430,6 +438,10 @@ margin-top:12px
 <div>
 <label>จำนวนเงิน (บาท) *</label>
 <input type="number" id="amount" min="0" step="0.01" required inputmode="decimal">
+</div>
+<div class="full">
+<label>มอบหมายพนักงาน *</label>
+<select id="assignedTo" required><option value="">เลือกพนักงาน</option></select>
 </div>
 <div class="full">
 <label>ต้นทาง</label>
@@ -500,40 +512,31 @@ let syncQueue = Promise.resolve();
 let unsubscribeJobs = null;
 let pendingDeletes = [];
 let pendingDeliveryUpdates = [];
+let driverProfiles = [];
 try { pendingDeletes = JSON.parse(localStorage.getItem(DELETE_KEY) || '[]'); } catch (_) { pendingDeletes = []; }
 try { pendingDeliveryUpdates = JSON.parse(localStorage.getItem(DELIVERY_KEY) || '[]'); } catch (_) { pendingDeliveryUpdates = []; }
+function dataStorageKey() {
+  return currentRole === 'driver' && currentUser ? KEY + '_driver_' + currentUser.uid : KEY;
+}
 function setSyncStatus(message) { const el = document.getElementById('syncStatus'); if (el) el.textContent = message; }
 function showAuthMessage(message) { const el = document.getElementById('authMessage'); if (el) el.textContent = message || ''; }
 function showAuthGate(show) { document.getElementById('authGate').hidden = !show; }
 function persistLocal() {
-  localStorage.setItem(KEY, JSON.stringify(data));
+  localStorage.setItem(dataStorageKey(), JSON.stringify(data));
   localStorage.setItem(DELETE_KEY, JSON.stringify(pendingDeletes));
   localStorage.setItem(DELIVERY_KEY, JSON.stringify(pendingDeliveryUpdates));
 }
 function queueCloudSync() {
-  if (!cloudReady || !jobsRef) return;
+  if (!cloudReady || !jobsRef || currentRole !== 'admin') return;
   const current = data.map(x => ({...x}));
   const deletions = [...pendingDeletes];
-  const deliveryIds = [...pendingDeliveryUpdates];
   syncQueue = syncQueue.then(async () => {
     const batch = db.batch();
-    if (currentRole === 'admin') {
-      current.forEach(item => { if (item.id) batch.set(jobsRef.doc(String(item.id)), {...item, updatedAt: firebase.firestore.FieldValue.serverTimestamp()}); });
-      deletions.forEach(id => batch.delete(jobsRef.doc(String(id))));
-    } else if (currentRole === 'driver') {
-      deliveryIds.forEach(id => {
-        const item = current.find(x => String(x.id) === String(id));
-        if (item) batch.update(jobsRef.doc(String(id)), {deliveryStatus:item.deliveryStatus || '', updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
-      });
-    }
-    const hasWrites = currentRole === 'admin' ? (current.length || deletions.length) : (currentRole === 'driver' && deliveryIds.length);
-    if (hasWrites) {
-      await batch.commit();
-      if (currentRole === 'driver') {
-        pendingDeliveryUpdates = pendingDeliveryUpdates.filter(id => !deliveryIds.includes(String(id)));
-        persistLocal();
-      }
-    }
+    current.forEach(item => {
+      if (item.id) batch.set(jobsRef.doc(String(item.id)), {...item, updatedAt: firebase.firestore.FieldValue.serverTimestamp()});
+    });
+    deletions.forEach(id => batch.delete(jobsRef.doc(String(id))));
+    if (current.length || deletions.length) await batch.commit();
   }).catch(error => {
     console.error('Firebase sync:', error);
     setSyncStatus(navigator.onLine ? 'ซิงก์ไม่สำเร็จ: ' + (error.message || 'ตรวจสอบสิทธิ์ Firebase') : 'ออฟไลน์: รอซิงก์เมื่อกลับมาออนไลน์');
@@ -543,8 +546,15 @@ function startCloudSync(user) {
   if (unsubscribeJobs) unsubscribeJobs();
   jobsRef = db.collection('workspaces').doc('main-team').collection('jobs');
   cloudReady = false;
+  if (currentRole === 'driver') {
+    try {
+      const cached = JSON.parse(localStorage.getItem(dataStorageKey()) || '[]');
+      data = Array.isArray(cached) ? cached : [];
+    } catch (_) { data = []; }
+  }
   setSyncStatus('กำลังเชื่อมข้อมูล… ' + user.email);
-  unsubscribeJobs = jobsRef.onSnapshot({includeMetadataChanges:true}, async snapshot => {
+  const jobsQuery = currentRole === 'admin' ? jobsRef : jobsRef.where('assignedTo', '==', user.uid);
+  unsubscribeJobs = jobsQuery.onSnapshot({includeMetadataChanges:true}, async snapshot => {
     const fromServer = !snapshot.metadata.fromCache;
     const cloudItems = snapshot.docs.map(doc => ({...doc.data(), id:doc.id}));
     const deleteSet = new Set(pendingDeletes.map(String));
@@ -669,7 +679,6 @@ function esc(s) {
 }
 
 function renderJob(x) {
-  const delivery = x.deliveryStatus || '';
   const actions = currentRole === 'admin'
     ? `<button class="btn light" onclick="toggleStatus('${esc(x.id)}')">${x.status === 'เบิกแล้ว' ? 'เปลี่ยนเป็นยังไม่เบิก' : 'ทำเครื่องหมายเบิกแล้ว'}</button><button class="btn light" onclick="editJob('${esc(x.id)}')">แก้ไข</button><button class="btn danger" onclick="deleteJob('${esc(x.id)}')">ลบ</button>`
     : '';
@@ -692,7 +701,8 @@ function renderJob(x) {
 
     <div class="jobmeta">
       <span class="tag ${x.status === 'เบิกแล้ว' ? 'paid' : 'unpaid'}">เบิกเงิน: ${esc(x.status || 'ยังไม่เบิก')}</span>
-      ${delivery ? `<span class="tag">จัดส่ง: ${esc(delivery)}</span>` : ''}
+      ${x.assignedEmployeeName ? `<span class="tag">พนักงาน: ${esc(x.assignedEmployeeName)}</span>` : ''}
+      ${x.vehicleRegistration ? `<span class="tag">ทะเบียนรถ: ${esc(x.vehicleRegistration)}</span>` : ''}
     </div>
     <div class="jobactions">${actions}</div>
   </article>`;
@@ -737,10 +747,12 @@ function render() {
   const q = ($('search').value || '').toLowerCase();
   const st = $('statusFilter').value;
 
+  const employeeId = currentRole === 'admin' ? $('employeeFilter').value : '';
   const filtered = [...data]
     .filter(x =>
       (!st || x.status === st) &&
-      (!q || [x.origin, x.loading, x.destination, x.note]
+      (!employeeId || x.assignedTo === employeeId) &&
+      (!q || [x.origin, x.loading, x.destination, x.note, x.assignedEmployeeName, x.vehicleRegistration]
         .join(' ').toLowerCase().includes(q))
     )
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -770,6 +782,7 @@ function showPage(id, btn) {
 function openForm(x) {
   if (currentRole !== 'admin') return;
   $('jobForm').reset();
+  renderEmployeeOptions(x?.assignedTo || '');
 
   $('jobId').value = x?.id || '';
   $('formTitle').textContent =
@@ -781,6 +794,7 @@ function openForm(x) {
   $('loading').value = x?.loading || '';
   $('destination').value = x?.destination || '';
   $('incomeType').value = x?.incomeType || 'รายได้ปกติ';
+  $('assignedTo').value = x?.assignedTo || '';
   $('status').value = x?.status || 'ยังไม่เบิก';
   $('note').value = x?.note || '';
 
@@ -805,6 +819,9 @@ $('jobForm').addEventListener('submit', e => {
 
   const x = {
     id: id || ('job-' + Date.now()),
+    assignedTo: $('assignedTo').value,
+    assignedEmployeeName: (driverProfiles.find(p => p.uid === $('assignedTo').value) || {}).displayName || '',
+    vehicleRegistration: (driverProfiles.find(p => p.uid === $('assignedTo').value) || {}).vehicleRegistration || '',
     date: $('date').value,
     origin: $('origin').value.trim(),
     loading: $('loading').value.trim(),
@@ -958,8 +975,27 @@ function setDeliveryStatus(id, status) {
 }
 function setRoleUI(role, user) {
   currentRole = role; currentUser = user;
+  try {
+    const cached = JSON.parse(localStorage.getItem(dataStorageKey()) || '[]');
+    data = Array.isArray(cached) ? cached : [];
+  } catch (_) { data = []; }
   $('accountBar').querySelector('div').textContent = role === 'admin' ? '👑' : '🚚';
+  $('employeeFilter').hidden = role !== 'admin';
   render(); if (role === 'admin') loadDriverAccounts();
+}
+function renderEmployeeOptions(selectedUid) {
+  const options = '<option value="">เลือกพนักงาน</option>' + driverProfiles.map(p =>
+    '<option value="' + esc(p.uid) + '"' + (p.uid === selectedUid ? ' selected' : '') + '>' +
+    esc(p.displayName || p.email || 'พนักงาน') + (p.vehicleRegistration ? ' · ' + esc(p.vehicleRegistration) : '') + '</option>'
+  ).join('');
+  const jobSelect = $('assignedTo');
+  if (jobSelect) jobSelect.innerHTML = options;
+  const legacySelect = $('legacyAssignSelect');
+  if (legacySelect) legacySelect.innerHTML = options;
+  const filter = $('employeeFilter');
+  if (filter) filter.innerHTML = '<option value="">พนักงานทุกคน</option>' + driverProfiles.map(p =>
+    '<option value="' + esc(p.uid) + '">' + esc(p.displayName || p.email || 'พนักงาน') + '</option>'
+  ).join('');
 }
 async function loadDriverAccounts() {
   if (!db || currentRole !== 'admin') return;
@@ -969,9 +1005,15 @@ async function loadDriverAccounts() {
       base.collection('members').get(),
       base.collection('accessRequests').get()
     ]);
-    const drivers = membersSnap.docs.map(d => d.data()).filter(x => x.role === 'driver');
-    $('driverAccountList').textContent = drivers.length
-      ? 'พนักงานที่ได้รับสิทธิ์แล้ว: ' + drivers.map(x => x.displayName || x.email).join(' · ')
+    driverProfiles = membersSnap.docs.map(d => ({uid:d.id,...d.data()})).filter(x => x.role === 'driver');
+    renderEmployeeOptions();
+    $('driverAccountList').innerHTML = driverProfiles.length
+      ? '<b>รายชื่อพนักงาน (แก้ไขชื่อและทะเบียนรถได้)</b>' + driverProfiles.map(p =>
+        '<div style="padding:10px 0;border-bottom:1px solid var(--line)">' +
+        '<label>ชื่อพนักงาน</label><input id="driverName-' + esc(p.uid) + '" value="' + esc(p.displayName || '') + '" placeholder="เช่น ธีรเจตน์">' +
+        '<label>ทะเบียนรถ (ไม่บังคับ)</label><input id="driverVehicle-' + esc(p.uid) + '" value="' + esc(p.vehicleRegistration || '') + '" placeholder="กรอกทะเบียนรถ (ถ้ามี)">' +
+        '<button class="btn light" type="button" onclick="saveDriverProfile(\'' + esc(p.uid) + '\')">บันทึกข้อมูลพนักงาน</button></div>'
+      ).join('')
       : 'ยังไม่มีพนักงานที่ได้รับสิทธิ์';
     const requests = requestsSnap.docs.map(d => ({id:d.id,...d.data()})).filter(x => x.status === 'pending');
     $('driverRequestList').innerHTML = requests.length
@@ -981,6 +1023,34 @@ async function loadDriverAccounts() {
     $('driverRequestList').textContent = 'โหลดคำขอไม่สำเร็จ: ' + err.message;
     $('driverAccountList').textContent = '';
   }
+}
+async function saveDriverProfile(uid) {
+  if (currentRole !== 'admin') return;
+  const displayName = $('driverName-' + uid).value.trim();
+  const vehicleRegistration = $('driverVehicle-' + uid).value.trim();
+  if (!displayName) { alert('กรุณากรอกชื่อพนักงาน'); return; }
+  try {
+    await db.collection('workspaces').doc('main-team').collection('members').doc(uid).set({
+      displayName, vehicleRegistration, updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, {merge:true});
+    $('driverAdminMessage').textContent = 'บันทึกข้อมูลพนักงานเรียบร้อย';
+    await loadDriverAccounts();
+  } catch (err) { $('driverAdminMessage').textContent = 'บันทึกไม่สำเร็จ: ' + err.message; }
+}
+function assignUnassignedJobs() {
+  if (currentRole !== 'admin') return;
+  const uid = $('legacyAssignSelect').value;
+  const profile = driverProfiles.find(p => p.uid === uid);
+  if (!profile) { alert('กรุณาเลือกพนักงาน'); return; }
+  const unassigned = data.filter(x => !x.assignedTo);
+  if (!unassigned.length) { alert('ไม่มีรายการงานเก่าที่รอการกำหนดพนักงาน'); return; }
+  if (!confirm('กำหนดรายการงานเก่าที่ไม่มีเจ้าของจำนวน ' + unassigned.length + ' รายการ ให้ ' + (profile.displayName || profile.email) + ' ใช่หรือไม่?')) return;
+  data = data.map(x => x.assignedTo ? x : ({
+    ...x, assignedTo:uid, assignedEmployeeName:profile.displayName || profile.email || 'พนักงาน',
+    vehicleRegistration:profile.vehicleRegistration || ''
+  }));
+  save(); render();
+  $('driverAdminMessage').textContent = 'กำหนดงานเก่าให้ ' + (profile.displayName || profile.email) + ' แล้ว ' + unassigned.length + ' รายการ';
 }
 async function approveDriverRequest(uid) {
   if (currentRole !== 'admin' || !uid) return;
@@ -1061,6 +1131,7 @@ async function initializeFirebase() {
       } else {
         cloudReady = false;
         currentRole = null; currentUser = null;
+        data = [];
         jobsRef = null;
         if (unsubscribeJobs) { unsubscribeJobs(); unsubscribeJobs = null; }
         $('logoutBtn').hidden = true;
@@ -1093,6 +1164,7 @@ $('monthPick').value = todayLocal().slice(0, 7);
 $('monthPick').addEventListener('change', render);
 $('search').addEventListener('input', render);
 $('statusFilter').addEventListener('change', render);
+$('employeeFilter').addEventListener('change', render);
 
 render();
 initializeFirebase();
