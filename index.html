@@ -523,7 +523,7 @@ function queueCloudSync() {
     } else if (currentRole === 'driver') {
       deliveryIds.forEach(id => {
         const item = current.find(x => String(x.id) === String(id));
-        if (item) batch.update(jobsRef.doc(String(id)), {deliveryStatus:item.deliveryStatus || 'รอจัดส่ง', updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+        if (item) batch.update(jobsRef.doc(String(id)), {deliveryStatus:item.deliveryStatus || '', updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
       });
     }
     const hasWrites = currentRole === 'admin' ? (current.length || deletions.length) : (currentRole === 'driver' && deliveryIds.length);
@@ -669,7 +669,7 @@ function esc(s) {
 }
 
 function renderJob(x) {
-  const delivery = x.deliveryStatus || 'รอจัดส่ง';
+  const delivery = x.deliveryStatus || '';
   const actions = currentRole === 'admin'
     ? `<button class="btn light" onclick="toggleStatus('${esc(x.id)}')">${x.status === 'เบิกแล้ว' ? 'เปลี่ยนเป็นยังไม่เบิก' : 'ทำเครื่องหมายเบิกแล้ว'}</button><button class="btn light" onclick="editJob('${esc(x.id)}')">แก้ไข</button><button class="btn danger" onclick="deleteJob('${esc(x.id)}')">ลบ</button>`
     : '';
@@ -692,7 +692,7 @@ function renderJob(x) {
 
     <div class="jobmeta">
       <span class="tag ${x.status === 'เบิกแล้ว' ? 'paid' : 'unpaid'}">เบิกเงิน: ${esc(x.status || 'ยังไม่เบิก')}</span>
-      <span class="tag">จัดส่ง: ${esc(delivery)}</span>
+      ${delivery ? `<span class="tag">จัดส่ง: ${esc(delivery)}</span>` : ''}
     </div>
     <div class="jobactions">${actions}</div>
   </article>`;
