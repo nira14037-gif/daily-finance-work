@@ -401,7 +401,7 @@ margin-top:12px
   <p class="hint">กำหนดเฉพาะรายการที่ยังไม่มีผู้รับผิดชอบ และไม่เปลี่ยนงานที่มอบหมายไว้แล้ว</p>
 </div>
 </div>
-<div class="panel tools">
+<div id="dataToolsPanel" class="panel tools">
 <button class="btn light" onclick="exportCSV()">⬇ ส่งออก Excel (CSV)</button>
 <button class="btn light" onclick="backupJSON()">สำรองข้อมูลทั้งหมด (JSON)</button>
 <button class="btn light" onclick="document.getElementById('restoreFile').click()">นำเข้าข้อมูลสำรอง</button>
@@ -981,6 +981,7 @@ function setRoleUI(role, user) {
   } catch (_) { data = []; }
   $('accountBar').querySelector('div').textContent = role === 'admin' ? '👑' : '🚚';
   $('employeeFilter').hidden = role !== 'admin';
+  $('dataToolsPanel').hidden = role !== 'admin';
   render(); if (role === 'admin') loadDriverAccounts();
 }
 function renderEmployeeOptions(selectedUid) {
@@ -991,7 +992,13 @@ function renderEmployeeOptions(selectedUid) {
   const jobSelect = $('assignedTo');
   if (jobSelect) jobSelect.innerHTML = options;
   const legacySelect = $('legacyAssignSelect');
-  if (legacySelect) legacySelect.innerHTML = options;
+  if (legacySelect) {
+    legacySelect.innerHTML = options;
+    if (!selectedUid) {
+      const theerajet = driverProfiles.find(p => (p.displayName || '').trim() === 'ธีรเจตน์');
+      if (theerajet) legacySelect.value = theerajet.uid;
+    }
+  }
   const filter = $('employeeFilter');
   if (filter) filter.innerHTML = '<option value="">พนักงานทุกคน</option>' + driverProfiles.map(p =>
     '<option value="' + esc(p.uid) + '">' + esc(p.displayName || p.email || 'พนักงาน') + '</option>'
